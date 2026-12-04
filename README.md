@@ -30,7 +30,7 @@ December are dated in the text.
 No network, no fonts, no image libraries: a small rasterizer and a
 hand-defined 6x7 bitmap font render every word exactly as written, and a
 zlib PNG encoder writes the file, so two runs produce byte-identical PNGs
-(32,812 bytes, well under the 1 MiB limit).
+(33,407 bytes, well under the 1 MiB limit).
 
 Run it:
 
