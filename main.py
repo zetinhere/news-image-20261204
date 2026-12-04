@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""make.fun news-image-20261204 -- "The World Today: Friday 4 December 2026".
+"""Friday 4 December 2026 in one picture -- a make.fun news-image entry.
 
-Pure Python 3.13 standard library. Renders a 1024x1024 Friday broadsheet
-summing up the world's news of Friday 4 December 2026: a masthead naming
-the day, a double lead (Kyiv's third day of strikes and the Gaza winter
-storm), a world map with seven numbered pins, six featured story panels
-with pictograms, a "day in numbers" rail, and an "Also today" strip --
-30+ stories in all, every one first reported on 4 December 2026 (events
-from 2-3 December are dated in the text).
+The program paints a 1024x1024 broadsheet for Friday 4 December 2026
+and saves it as PNG: the day in a masthead, two lead stories (Kyiv's
+third day under Russian strikes; the winter storm drowning Gaza's tent
+camps), a world map carrying seven numbered pins, six picture-led story
+panels, a rail of the day's numbers, and a strip of sixteen more stories
+-- thirty-plus real stories, dated where they belong to 2 or 3 December.
 
-No network, no fonts, no image libraries: a tiny rasterizer plus a
-hand-drawn 6x7 bitmap font draw every word exactly as written, so two
-runs write byte-identical PNGs. Output: /output/entry.png (or
-$MAKEFUN_OUTPUT_DIR/entry.png).
+Everything is drawn from scratch with the standard library only: a
+row-based RGB canvas, a hand-made 6x7 pixel font, and
+a small zlib PNG writer. No network, no system fonts, no image files --
+so running the program twice writes the same bytes twice. The picture
+lands in /output/entry.png, or in $MAKEFUN_OUTPUT_DIR/entry.png.
 """
 
 import math
@@ -39,26 +39,27 @@ CARD = (255, 255, 255)
 
 # ---------------------------------------------------------------- raster
 class Screen:
-    """A flat RGB canvas with a small 2-D drawing kit."""
+    """An RGB canvas kept as one bytearray per row, with a drawing kit."""
 
     def __init__(self, w, h, bg):
         self.w, self.h = w, h
-        self.buf = bytearray(bytes(bg) * (w * h))
+        blank = bytes(bg) * w
+        self.rows = [bytearray(blank) for _ in range(h)]
 
     def put(self, x, y, c):
         if 0 <= x < self.w and 0 <= y < self.h:
-            i = (y * self.w + x) * 3
-            self.buf[i:i + 3] = bytes(c)
+            row = self.rows[y]
+            row[x * 3:x * 3 + 3] = bytes(c)
 
     def fill(self, x, y, w, h, c):
-        x0, y0 = max(0, x), max(0, y)
-        x1, y1 = min(self.w, x + w), min(self.h, y + h)
-        if x1 <= x0 or y1 <= y0:
+        xa, ya = max(0, x), max(0, y)
+        xb, yb = min(self.w, x + w), min(self.h, y + h)
+        if xb <= xa or yb <= ya:
             return
-        row = bytes(c) * (x1 - x0)
-        for yy in range(y0, y1):
-            i = (yy * self.w + x0) * 3
-            self.buf[i:i + (x1 - x0) * 3] = row
+        span = bytes(c) * (xb - xa)
+        for yy in range(ya, yb):
+            row = self.rows[yy]
+            row[xa * 3:xb * 3] = span
 
     def hline(self, x, y, w, c):
         self.fill(x, y, w, 1, c)
@@ -67,48 +68,48 @@ class Screen:
         self.fill(x, y, 1, h, c)
 
     def seg(self, x0, y0, x1, y1, c):
-        dx, dy = abs(x1 - x0), abs(y1 - y0)
-        sx = 1 if x0 < x1 else -1
-        sy = 1 if y0 < y1 else -1
-        err = dx - dy
-        while True:
+        # Digital differential analyser: step along the longer axis.
+        steps = max(abs(x1 - x0), abs(y1 - y0))
+        if steps == 0:
             self.put(x0, y0, c)
-            if x0 == x1 and y0 == y1:
-                return
-            e2 = 2 * err
-            if e2 > -dy:
-                err -= dy
-                x0 += sx
-            if e2 < dx:
-                err += dx
-                y0 += sy
+            return
+        for i in range(steps + 1):
+            t = i / steps
+            self.put(round(x0 + (x1 - x0) * t),
+                     round(y0 + (y1 - y0) * t), c)
 
     def disc(self, cx, cy, r, c, solid=True):
-        for yy in range(cy - r, cy + r + 1):
-            for xx in range(cx - r, cx + r + 1):
-                d2 = (xx - cx) ** 2 + (yy - cy) ** 2
-                if solid:
-                    if d2 <= r * r:
-                        self.put(xx, yy, c)
-                elif r * r - 2 * r <= d2 <= r * r:
-                    self.put(xx, yy, c)
+        for dy in range(-r, r + 1):
+            half = int(math.sqrt(max(0, r * r - dy * dy)))
+            if solid:
+                self.fill(cx - half, cy + dy, 2 * half + 1, 1, c)
+            else:
+                self.put(cx - half, cy + dy, c)
+                self.put(cx + half, cy + dy, c)
 
     def fillpoly(self, pts, c):
+        # Even-odd scanline fill from an edge table built up front.
         if len(pts) < 3:
             return
-        ys = [p[1] for p in pts]
-        for y in range(max(0, min(ys)), min(self.h, max(ys) + 1)):
-            xs = []
-            n = len(pts)
-            for i in range(n):
-                ax, ay = pts[i]
-                bx, by = pts[(i + 1) % n]
-                if (ay <= y < by) or (by <= y < ay):
-                    t = (y - ay) / (by - ay)
-                    xs.append(ax + t * (bx - ax))
-            xs.sort()
-            for j in range(0, len(xs) - 1, 2):
-                self.fill(int(xs[j]), y, max(0, int(xs[j + 1]) - int(xs[j])), 1, c)
+        edges = []
+        n = len(pts)
+        for i in range(n):
+            ax, ay = pts[i]
+            bx, by = pts[(i + 1) % n]
+            if ay == by:
+                continue
+            lo, hi = (ay, by) if ay < by else (by, ay)
+            x_at_lo = ax if ay < by else bx
+            edges.append((lo, hi, x_at_lo, (bx - ax) / (by - ay)))
+        top = min(e[0] for e in edges)
+        bot = max(e[1] for e in edges)
+        for y in range(max(0, top), min(self.h, bot)):
+            cuts = sorted(e[2] + e[3] * (y - e[0])
+                          for e in edges if e[0] <= y < e[1])
+            for k in range(0, len(cuts) - 1, 2):
+                xa, xb = int(cuts[k]), int(cuts[k + 1])
+                if xb > xa:
+                    self.fill(xa, y, xb - xa, 1, c)
 
     def outline(self, pts, c):
         for i in range(len(pts)):
@@ -118,21 +119,21 @@ class Screen:
 
 
 # ---------------------------------------------------------------- PNG out
-def _chunk(typ, data):
-    out = struct.pack(">I", len(data)) + typ + data
-    out += struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF)
-    return out
+def _png_chunk(typ, data):
+    body = struct.pack(">I", len(data)) + typ + data
+    body += struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF)
+    return body
 
 
 def save_png(sc, path):
-    raw = bytearray()
-    for yy in range(sc.h):
-        raw.append(0)
-        raw += sc.buf[yy * sc.w * 3:(yy + 1) * sc.w * 3]
-    png = b"\x89PNG\r\n\x1a\n"
-    png += _chunk(b"IHDR", struct.pack(">IIBBBBB", sc.w, sc.h, 8, 2, 0, 0, 0))
-    png += _chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-    png += _chunk(b"IEND", b"")
+    image = bytearray()
+    for row in sc.rows:
+        image.append(0)  # filter byte: none
+        image += row
+    png = bytearray(b"\x89PNG\r\n\x1a\n")
+    png += _png_chunk(b"IHDR", struct.pack(">IIBBBBB", sc.w, sc.h, 8, 2, 0, 0, 0))
+    png += _png_chunk(b"IDAT", zlib.compress(bytes(image), 9))
+    png += _png_chunk(b"IEND", b"")
     with open(path, "wb") as f:
         f.write(png)
     return len(png)
@@ -207,12 +208,12 @@ def str_w(s, sc):
 
 def put_text(sc, x, y, s, scale, color):
     """Draw text (upper-cased; unknown chars become blanks). Returns end x."""
-    s = s.upper()
+    text = s.upper()
     cx = x
-    for ch in s:
-        g = FONT.get(ch, FONT[' '])
+    for ch in text:
+        rows = FONT.get(ch) or FONT[" "]
         for r in range(7):
-            bits = g[r]
+            bits = rows[r]
             for col in range(6):
                 if bits[col] == '#':
                     sc.fill(cx + col * scale, y + r * scale, scale, scale, color)
@@ -225,30 +226,29 @@ def put_centre(sc, x, y, w, s, scale, color):
 
 
 def _wrap(s, max_chars):
-    words = s.split()
-    lines, cur = [], ""
-    for wd in words:
-        if not cur:
-            cur = wd
-        elif len(cur) + 1 + len(wd) <= max_chars:
-            cur += " " + wd
+    lines = []
+    current = []
+    width = 0
+    for word in s.split():
+        extra = len(word) + (1 if current else 0)
+        if width + extra > max_chars and current:
+            lines.append(" ".join(current))
+            current, width = [word], len(word)
         else:
-            lines.append(cur)
-            cur = wd
-    if cur:
-        lines.append(cur)
+            current.append(word)
+            width += extra
+    if current:
+        lines.append(" ".join(current))
     return lines
 
 
 def put_para(sc, x, y, w, s, scale, color, leading=None):
     """Draw a wrapped paragraph; returns y just below the last line."""
-    if leading is None:
-        leading = 7 * scale + 3
-    max_chars = max(1, w // (7 * scale))
+    gap = 7 * scale + 3 if leading is None else leading
     yy = y
-    for ln in _wrap(s, max_chars):
+    for ln in _wrap(s, max(1, w // (7 * scale))):
         put_text(sc, x, yy, ln, scale, color)
-        yy += leading
+        yy = yy + gap
     return yy
 
 
@@ -357,13 +357,12 @@ def pic_chess(sc, x, y, s, c):
 # Rough equirectangular continents for the map band (x0, y0, w, h).
 def draw_map(sc, x0, y0, w, h):
     sc.fill(x0, y0, w, h, SEA)
-
-    def P(lon, lat):
-        return (x0 + int((lon + 180) / 360.0 * w),
-                y0 + int((75 - lat) / 130.0 * h))
+    kx, ky = w / 360.0, h / 130.0
+    proj = lambda lon, lat: (x0 + round((lon + 180) * kx),
+                            y0 + round((75 - lat) * ky))
 
     def land(ll):
-        sc.fillpoly([P(lo, la) for lo, la in ll], LAND)
+        sc.fillpoly([proj(lo, la) for lo, la in ll], LAND)
 
     # North America (with Alaska panhandle and Central America tail)
     land([(-166, 68), (-145, 70), (-125, 71), (-105, 69), (-90, 69),
@@ -427,7 +426,7 @@ def draw_map(sc, x0, y0, w, h):
     # Britain
     land([(-5, 50), (-4, 53), (-5, 56), (-3, 58), (-1, 57), (0, 53),
           (1, 51), (-2, 50)])
-    return P
+    return proj
 
 
 def pin(sc, P, lon, lat, n, color=RED):
@@ -613,8 +612,9 @@ def main():
     outdir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(outdir, exist_ok=True)
     sc = build()
-    n = save_png(sc, os.path.join(outdir, "entry.png"))
-    print(f"wrote {n} bytes to {os.path.join(outdir, 'entry.png')}")
+    path = os.path.join(outdir, "entry.png")
+    n = save_png(sc, path)
+    print("wrote %d bytes to %s" % (n, path))
 
 
 if __name__ == "__main__":
